@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Reports JUnit 5 test results to Orangebeard. Test classes become (nested) suites named after their package
@@ -175,15 +176,15 @@ public class OrangebeardExtension implements
     private UUID startTest(ExtensionContext extensionContext) {
         Optional<ExtensionContext> parent = extensionContext.getParent();
         if (parent.isEmpty()) {
-            LOGGER.warn("Test with the name [{}] has no parent and therefore could not be reported", extensionContext.getDisplayName());
+            LOGGER.warn("Test with the name [{}] has no parent and therefore could not be reported", testName(extensionContext));
             return null;
         }
         Optional<TestSuiteTree> node = root.findSubtree(getParentId(parent.get()));
         if (node.isEmpty()) {
-            LOGGER.warn("Test with the name [{}] has no started test suite and therefore could not be reported", extensionContext.getDisplayName());
+            LOGGER.warn("Test with the name [{}] has no started test suite and therefore could not be reported", testName(extensionContext));
             return null;
         }
-        StartTest startTest = new StartTest(testrunUUID, node.get().getTestSuiteUUID(), extensionContext.getDisplayName(),
+        StartTest startTest = new StartTest(testrunUUID, node.get().getTestSuiteUUID(), testName(extensionContext),
                 TestType.TEST, getCodeRef(extensionContext), null, ZonedDateTime.now());
         UUID testId = client.startTest(startTest);
         runContext.addTest(extensionContext.getUniqueId(), testId);
@@ -197,7 +198,7 @@ public class OrangebeardExtension implements
             testId = startTest(extensionContext);
         }
         if (testId == null) {
-            LOGGER.warn("The result [{}] of test [{}] could not be reported because the test was not started", status, extensionContext.getDisplayName());
+            LOGGER.warn("The result [{}] of test [{}] could not be reported because the test was not started", status, testName(extensionContext));
             return;
         }
         if (cause != null) {
@@ -245,6 +246,57 @@ public class OrangebeardExtension implements
         return extensionContext.getTestClass()
                 .map(testClass -> testClass.getName().replace('$', '.') + "." + methodName)
                 .orElse(methodName);
+    }
+
+    /**
+     * The name of a test is its display name. The cases of a parameterized or repeated test are invocations of a
+     * test template, and JUnit names them after the case only ("[1] true", "repetition 1 of 3"). Two such tests in
+     * one class would report the same names, so the name of the test method is put in front of the case.
+     */
+    private static String testName(ExtensionContext extensionContext) {
+        String name = extensionContext.getDisplayName();
+        Optional<ExtensionContext> template = extensionContext.getParent().filter(OrangebeardExtension::isTestTemplate);
+        if (template.isEmpty()) {
+            return name;
+        }
+        String templateName = templateName(template.get());
+        return startsWithName(name, templateName) ? name : templateName + " " + name;
+    }
+
+    /**
+     * Whether a case name already starts with the name of its test, as a whole word: "check [1] true" and
+     * "check(boolean) with true" do for "check", "checkAll [1] true" does not.
+     */
+    private static boolean startsWithName(String caseName, String testName) {
+        return caseName.equals(testName) || caseName.startsWith(testName + " ") || caseName.startsWith(testName + "(");
+    }
+
+    private static boolean isTestTemplate(ExtensionContext context) {
+        String uniqueId = context.getUniqueId();
+        return uniqueId != null && uniqueId.startsWith("[test-template:", uniqueId.lastIndexOf("/[") + 1);
+    }
+
+    /**
+     * The display name of a test template, without the parameter types JUnit adds to a default display name:
+     * "reviewed(boolean)" is "reviewed". A display name that was given (with @DisplayName) is used as it is,
+     * also when it looks like a signature, such as "parse(invalid inputs)".
+     */
+    private static String templateName(ExtensionContext template) {
+        String name = template.getDisplayName();
+        return template.getTestMethod()
+                .filter(method -> name.equals(defaultDisplayName(method)))
+                .map(Method::getName)
+                .orElse(name);
+    }
+
+    /**
+     * The display name JUnit gives a test method without @DisplayName: its name and the simple names of its
+     * parameter types, such as "parse(String, int[])".
+     */
+    private static String defaultDisplayName(Method method) {
+        return method.getName() + Arrays.stream(method.getParameterTypes())
+                .map(Class::getSimpleName)
+                .collect(Collectors.joining(", ", "(", ")"));
     }
 
     private static String stackTrace(Throwable throwable) {

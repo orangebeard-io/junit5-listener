@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -68,6 +69,45 @@ class OrangebeardExtensionTest {
         when(context.getTestMethod()).thenReturn(Optional.of(method));
         when(context.getTestClass()).thenAnswer(invocation -> Optional.of(testClass));
         return context;
+    }
+
+    /**
+     * The context of a parameterized (or repeated) test method: a test template whose invocations are the cases.
+     */
+    private static ExtensionContext templateContext(ExtensionContext classContext, String methodName, String displayName) {
+        return templateContext(classContext, methodName, displayName, boolean.class);
+    }
+
+    private static ExtensionContext templateContext(ExtensionContext classContext, String methodName, String displayName,
+                                                    Class<?>... parameterTypes) {
+        Method method = mock(Method.class);
+        when(method.getName()).thenReturn(methodName);
+        when(method.getParameterTypes()).thenReturn(parameterTypes);
+        String uniqueId = classContext.getUniqueId() + "/[test-template:" + methodName + "(...)]";
+        ExtensionContext context = mock(ExtensionContext.class);
+        when(context.getUniqueId()).thenReturn(uniqueId);
+        when(context.getDisplayName()).thenReturn(displayName);
+        when(context.getParent()).thenReturn(Optional.of(classContext));
+        when(context.getTestMethod()).thenReturn(Optional.of(method));
+        return context;
+    }
+
+    private static ExtensionContext invocationContext(ExtensionContext templateContext, Class<?> testClass, int index, String displayName) {
+        Optional<Method> method = templateContext.getTestMethod();
+        String uniqueId = templateContext.getUniqueId() + "/[test-template-invocation:#" + index + "]";
+        ExtensionContext context = mock(ExtensionContext.class);
+        when(context.getUniqueId()).thenReturn(uniqueId);
+        when(context.getDisplayName()).thenReturn(displayName);
+        when(context.getParent()).thenReturn(Optional.of(templateContext));
+        when(context.getTestMethod()).thenReturn(method);
+        when(context.getTestClass()).thenAnswer(invocation -> Optional.of(testClass));
+        return context;
+    }
+
+    private List<String> startedTestNames() {
+        ArgumentCaptor<StartTest> start = ArgumentCaptor.forClass(StartTest.class);
+        verify(client, atLeastOnce()).startTest(start.capture());
+        return start.getAllValues().stream().map(StartTest::getTestName).toList();
     }
 
     private List<UUID> suiteIdsFor(int count) {
@@ -127,6 +167,115 @@ class OrangebeardExtensionTest {
         verify(client).finishTest(eq(testId), finish.capture());
         assertThat(finish.getValue().getStatus()).isEqualTo(TestStatus.PASSED);
         assertThat(OrangebeardContext.getInstance().getTestId(test.getUniqueId())).as("forgotten once finished").isNull();
+    }
+
+    @Test
+    void the_cases_of_two_parameterized_tests_with_the_same_case_names_are_reported_with_their_method_name() {
+        suiteIdsFor(3);
+        when(client.startTest(any())).thenReturn(UUID.randomUUID());
+        ExtensionContext classContext = classContext(StringBuffer.class, "class-1");
+        ExtensionContext reviewed = templateContext(classContext, "reviewed", "reviewed(boolean)");
+        ExtensionContext filtered = templateContext(classContext, "filtered", "filtered(boolean)");
+        extension.beforeAll(classContext);
+
+        for (ExtensionContext test : List.of(
+                invocationContext(reviewed, StringBuffer.class, 1, "[1] true"),
+                invocationContext(reviewed, StringBuffer.class, 2, "[2] false"),
+                invocationContext(filtered, StringBuffer.class, 1, "[1] true"),
+                invocationContext(filtered, StringBuffer.class, 2, "[2] false"))) {
+            extension.beforeEach(test);
+            extension.testSuccessful(test);
+        }
+
+        assertThat(startedTestNames())
+                .containsExactly("reviewed [1] true", "reviewed [2] false", "filtered [1] true", "filtered [2] false");
+    }
+
+    @Test
+    void the_cases_of_a_parameterized_test_with_a_display_name_are_reported_with_that_display_name() {
+        suiteIdsFor(3);
+        when(client.startTest(any())).thenReturn(UUID.randomUUID());
+        ExtensionContext classContext = classContext(StringBuffer.class, "class-1");
+        ExtensionContext template = templateContext(classContext, "reviewed", "Reviewing a run");
+        ExtensionContext test = invocationContext(template, StringBuffer.class, 1, "[1] true");
+        extension.beforeAll(classContext);
+
+        extension.beforeEach(test);
+
+        assertThat(startedTestNames()).containsExactly("Reviewing a run [1] true");
+    }
+
+    @Test
+    void a_case_name_that_already_starts_with_the_test_name_is_not_prefixed_again() {
+        suiteIdsFor(3);
+        when(client.startTest(any())).thenReturn(UUID.randomUUID());
+        ExtensionContext classContext = classContext(StringBuffer.class, "class-1");
+        ExtensionContext template = templateContext(classContext, "reviewed", "reviewed(boolean)");
+        ExtensionContext test = invocationContext(template, StringBuffer.class, 1, "reviewed with true");
+        extension.beforeAll(classContext);
+
+        extension.beforeEach(test);
+
+        assertThat(startedTestNames()).containsExactly("reviewed with true");
+    }
+
+    @Test
+    void a_case_name_that_starts_with_a_longer_method_name_is_still_prefixed() {
+        suiteIdsFor(3);
+        when(client.startTest(any())).thenReturn(UUID.randomUUID());
+        ExtensionContext classContext = classContext(StringBuffer.class, "class-1");
+        ExtensionContext template = templateContext(classContext, "check", "check(boolean)");
+        ExtensionContext test = invocationContext(template, StringBuffer.class, 1, "checkAll [1] true");
+        extension.beforeAll(classContext);
+
+        extension.beforeEach(test);
+
+        assertThat(startedTestNames()).containsExactly("check checkAll [1] true");
+    }
+
+    @Test
+    void a_display_name_that_looks_like_a_method_signature_is_kept() {
+        suiteIdsFor(3);
+        when(client.startTest(any())).thenReturn(UUID.randomUUID());
+        ExtensionContext classContext = classContext(StringBuffer.class, "class-1");
+        ExtensionContext template = templateContext(classContext, "parse", "parse(invalid inputs)", String.class);
+        ExtensionContext test = invocationContext(template, StringBuffer.class, 1, "[1] x");
+        extension.beforeAll(classContext);
+
+        extension.beforeEach(test);
+
+        assertThat(startedTestNames()).containsExactly("parse(invalid inputs) [1] x");
+    }
+
+    @Test
+    void the_parameter_types_of_a_generated_name_are_dropped_for_several_parameters() {
+        suiteIdsFor(3);
+        when(client.startTest(any())).thenReturn(UUID.randomUUID());
+        ExtensionContext classContext = classContext(StringBuffer.class, "class-1");
+        ExtensionContext template = templateContext(classContext, "parse", "parse(String, int[])", String.class, int[].class);
+        ExtensionContext test = invocationContext(template, StringBuffer.class, 1, "[1] x, [1]");
+        extension.beforeAll(classContext);
+
+        extension.beforeEach(test);
+
+        assertThat(startedTestNames()).containsExactly("parse [1] x, [1]");
+    }
+
+    @Test
+    void the_cases_of_a_parameterized_test_are_started_in_the_suite_of_its_class() {
+        List<UUID> suites = suiteIdsFor(3);
+        when(client.startTest(any())).thenReturn(UUID.randomUUID());
+        ExtensionContext classContext = classContext(StringBuffer.class, "class-1");
+        ExtensionContext template = templateContext(classContext, "reviewed", "reviewed(boolean)");
+        ExtensionContext test = invocationContext(template, StringBuffer.class, 1, "[1] true");
+        extension.beforeAll(classContext);
+
+        extension.beforeEach(test);
+
+        ArgumentCaptor<StartTest> start = ArgumentCaptor.forClass(StartTest.class);
+        verify(client).startTest(start.capture());
+        assertThat(start.getValue().getSuiteUUID()).isEqualTo(suites.get(2));
+        assertThat(start.getValue().getDescription()).isEqualTo("java.lang.StringBuffer.reviewed");
     }
 
     @Test
