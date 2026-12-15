@@ -134,6 +134,19 @@ class OrangebeardExtensionIntegrationTest {
     }
 
     @Test
+    void the_cases_of_parameterized_and_repeated_tests_are_reported_with_their_method_name() {
+        execute(Samples.Parameterized.class);
+
+        List<String> testNames = requestsTo("/test/start").stream().map(r -> r.body().get("testName").asString()).toList();
+        assertThat(testNames).containsExactlyInAnyOrder(
+                "reviewed [1] true", "reviewed [2] false",
+                "filtered [1] true", "filtered [2] false",
+                "repeated repetition 1 of 2", "repeated repetition 2 of 2",
+                "Named test [1] 1");
+        assertThat(finishedStatuses()).containsOnly("PASSED").hasSize(7);
+    }
+
+    @Test
     void a_failing_beforeAll_shows_up_as_a_failed_setup_test() {
         execute(Samples.BrokenSetup.class);
 
