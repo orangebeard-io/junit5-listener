@@ -29,7 +29,24 @@ jobs:
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.gpg_passphrase }}
+          # For PipelineReporter in the tests: this listener cannot report its own tests
+          self_report_endpoint: https://app.orangebeard.io/orangebeard
+          self_report_project: listeners
+          self_report_token: ${{ secrets.ORANGEBEARD_TOKEN }}
+          self_report_testset: junit5-listener
+          self_report_description: ${{ github.event.head_commit.message }}
+          self_report_attributes: pipeline:release
+          self_report_referenceUrl: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          self_report_run_info_file: ${{ runner.temp }}/orangebeard-run-info.jsonl
         run: mvn -B -Prelease deploy
+      # Shows the Orangebeard run in the job summary.
+      - name: Orangebeard summary
+        uses: orangebeard-io/pipeline-summary-action@v1
+        if: ${{ !cancelled() }}
+        with:
+          token: ${{ secrets.ORANGEBEARD_TOKEN }}
+          run-info-file: ${{ runner.temp }}/orangebeard-run-info.jsonl
+          comment: 'false'
   github-release:
     needs: [ maven-release ]
     runs-on: ubuntu-latest
